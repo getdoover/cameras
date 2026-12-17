@@ -22,7 +22,7 @@ App to view and manage IP cameras. Choose between Dahua PTZ or Fixed, UniFi and 
 
 | Setting | Description | Default |
 |---------|-------------|---------|
-| **Camera Type** | Type of camera (Dahua PTZ/Fixed/Generic, UniFi Generic, Generic IP, Hikvision Thermal, Hikvision ANPR, Hikvision AcuSense, Bosch PTZ) | `Dahua (Generic)` |
+| **Camera Type** | Type of camera (Dahua PTZ/Fixed/Generic, UniFi Generic, Generic IP, Hikvision Thermal, Hikvision ANPR, Hikvision AcuSense, Bosch PTZ, Hanwha PTZ) | `Dahua (Generic)` |
 | **Camera Username** | Username to login to camera control | `None` |
 | **Camera Password** | Password to login to camera control | `None` |
 | **IP Address** | IP address of camera (e.g. 192.168.50.100) | `Required` |
@@ -170,6 +170,59 @@ storage — the `record` linkage would arm and silently write nothing.
 > `/P` DeepinView camera. PPE/hard-hat still needs server-side inference.
 
 <br/>
+
+### Hanwha Vision PTZ (e.g. QNP-6250R)
+
+Driven over **ONVIF**, with SUNAPI used only for the analytics settings (motion detection
+and its regions). Live view, snapshots, PTZ, presets (including the preset tour on each
+snapshot), events, detection zones and the camera's clock all work.
+
+**Settings**
+
+| Setting | Value |
+|---------|-------|
+| **Camera Type** | `Hanwha (PTZ)` |
+| **RTSP Channel** | `profile2/media.smp` (the H.264 profile) |
+| **Control Port** | leave at `80`: it's read as HTTPS on 443. Give the HTTPS port if it isn't 443. |
+
+**HTTPS only.** Out of the box these cameras only serve HTTPS (port 80 just redirects),
+and they reject ONVIF's WS-Security login but accept HTTP digest. So the app uses its
+own small ONVIF client over HTTPS rather than onvif-zeep-async, and there's no need to
+open plain HTTP on the camera. The camera's certificate comes from Hanwha's private CA
+and names the camera by MAC address, so it isn't verified.
+
+**No person/vehicle detection.** The QNP-6250R has no object classification, over
+ONVIF or SUNAPI. What it reports is unclassified: motion, line crossing and area
+enter/exit (its "intelligent video" rules), tampering and auto-tracking. Motion and
+line/area events are treated like Hikvision ANPR's motion: they drive the **night
+intruder alarm** (Doovit strobe/horn, notification, snapshot), and are ignored by day.
+The camera has no alarm relay of its own. With the intruder alarm on and *Configure
+Camera* on, the app switches the camera's analytics from `Off` to motion detection;
+analytics that's already set up (e.g. line/area rules drawn in the camera's web page)
+is left alone.
+
+**Detection zones** are written to the camera's motion regions: up to 8 zones of 4-8
+points, each with a sensitivity and a dwell time of 0-5s (the region's "duration").
+There are no targets to pick, since the camera can't classify. Each region's motion
+event says which region fired, so a detection is matched to its zone: the zone's name
+goes on intruder events, and its notify setting applies. With no zones the camera keeps
+its factory region covering the whole frame, so motion anywhere counts; that region
+isn't listed as a zone. Drawing zones turns motion detection on if it's off. The
+regions are in image coordinates and belong to the camera's main analytics settings,
+not to a preset, so they stay where they are on screen when the camera moves. Line and
+area (intelligent video) rules still have to be set up in the camera's web page: their
+events don't say which line or area fired.
+
+**Clock.** The camera's clock is manual and resets (to 1 January 2000) on a power cut,
+and it can't reach NTP from the Doovit's LAN. The app sets it over ONVIF from the
+Doovit's own clock, and corrects it if it drifts by more than 5s (checked every minute),
+unless *Configure Camera* is off.
+
+**Preset names** can only be 1-12 letters or digits: no spaces or punctuation.
+
+**Preset tour timing.** Each preset's snapshot waits 5s after the camera stops moving:
+for about 2s it keeps serving frames from before the move, and zoomed-in views take
+several seconds to focus.
 
 ### Snapshot & video messages
 
@@ -453,7 +506,7 @@ entry — starting up isn't somebody editing zones).
 
 | Field | Meaning |
 |---|---|
-| `points` | `[x, y]` pairs, **normalised `0.0`–`1.0`, origin top-left, y down** — the same space as an overlay on the video element. Engines convert to native (Hikvision `0–1000`, Dahua `0–8191`) |
+| `points` | `[x, y]` pairs, **normalised `0.0`–`1.0`, origin top-left, y down** — the same space as an overlay on the video element. Engines convert to native (Hikvision `0–1000`, Dahua `0–8191`, Hanwha pixels) |
 | `id` | Zone/rule slot, **numbered per kind**. Hikvision renumbers by position; on Dahua this must match an existing IVS rule |
 | `kind` | What the zone is for: `intrusion`, `excluded_area`, `ppe`, `anpr`. Defaults to `intrusion`. See below |
 | `notify` | Whether a detection in this zone raises a notification. Defaults per kind (`default_notify` in `capabilities.kinds`) |

@@ -41,7 +41,8 @@ class CameraConnectionConfig(config.Object):
     )
     rtsp_channel = config.String(
         "RTSP Channel",
-        description="RTSP channel name. On Dahua cameras this is usually 'live'.",
+        description="RTSP channel name. On Dahua cameras this is usually 'live'; on "
+        "Hanwha cameras 'profile2/media.smp' (the H.264 stream).",
         default="live",
         advanced=True,
     )
@@ -52,7 +53,8 @@ class CameraConnectionConfig(config.Object):
     )
     control_port = config.Integer(
         "Control Port",
-        description="Port of control page on camera",
+        description="Port of control page on camera. Hanwha cameras are reached over "
+        "HTTPS, so leave this at 80 for them to mean 443, or give their HTTPS port.",
         default=80,
         advanced=True,
     )
@@ -68,7 +70,7 @@ class CameraConnectionConfig(config.Object):
         "Configure Camera",
         description="Let the app write detection, schedule, alarm and clock settings to "
         "the camera. Turn off to only read events, streams and snapshots from it. "
-        "Hikvision AcuSense only.",
+        "Hikvision AcuSense and Hanwha only.",
         default=True,
         advanced=True,
     )
@@ -236,6 +238,7 @@ class CameraType(Enum):
     hikvision_acusense = "Hikvision (AcuSense)"
     hikvision_deepinview = "Hikvision (DeepinView)"
     bosch_ptz = "Bosch (PTZ)"
+    hanwha_ptz = "Hanwha (PTZ)"
 
 
 class CameraANPRConfig(config.Object):
