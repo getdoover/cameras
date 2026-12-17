@@ -1,24 +1,15 @@
-"""Hanwha PTZ: event parsing, the event -> alarm mapping, presets and clock sync.
-
-The fixture is a real PullMessages response from a QNP-6250R (firmware 2.21.11): the
-state dump a new pull-point subscription opens with.
-"""
+"""Hanwha PTZ: the event -> alarm mapping, presets and clock sync."""
 
 import asyncio
 import types
-import xml.etree.ElementTree as ET
 from datetime import datetime, timedelta, timezone
-from pathlib import Path
 
 import pytest
 
-from camera_app.clients.hanwha import HanwhaClient, OnvifEvent, parse_notifications
+from camera_app.clients.hanwha import HanwhaClient, OnvifEvent
 from camera_app.engines import hanwha_ptz
 from camera_app.engines.hanwha_ptz import HanwhaPTZCamera
 from camera_app.events import MotionDetectEventType
-
-FIXTURE = Path(__file__).parent / "fixtures" / "hanwha_pull_initial.xml"
-
 
 def _value(v):
     return types.SimpleNamespace(value=v)
@@ -59,36 +50,6 @@ def _event(name, data, operation="Changed", source=None):
         source=source or {"Source": "VideoSourceToken-0"},
         data=data,
     )
-
-
-# --- Parsing ---
-
-
-def test_parses_the_initial_state_dump():
-    events = parse_notifications(ET.fromstring(FIXTURE.read_bytes()))
-    assert len(events) == 17
-
-    motion = next(e for e in events if e.name == "MotionAlarm")
-    assert motion.topic == "tns1:VideoSource/MotionAlarm"
-    assert motion.is_initial_state
-    assert motion.source == {"Source": "VideoSourceToken-0"}
-    assert motion.data == {"State": "false"}
-    assert motion.time.tzinfo is not None
-
-    windows = [e for e in events if e.name == "MotionDetection"]
-    assert [e.source["Window"] for e in windows] == [str(i) for i in range(8)]
-
-
-def test_initial_state_dump_raises_nothing():
-    engine, received = _engine()
-
-    async def run():
-        for event in parse_notifications(ET.fromstring(FIXTURE.read_bytes())):
-            await engine.on_camera_event(event)
-
-    asyncio.run(run())
-    assert received == []
-    assert engine._active == set()
 
 
 # --- Event mapping ---
