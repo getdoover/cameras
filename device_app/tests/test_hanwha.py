@@ -11,6 +11,7 @@ from camera_app.engines import hanwha_ptz
 from camera_app.engines.hanwha_ptz import HanwhaPTZCamera
 from camera_app.events import MotionDetectEventType
 
+
 def _value(v):
     return types.SimpleNamespace(value=v)
 
