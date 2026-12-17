@@ -1,0 +1,19 @@
+name: Doover App
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  app:
+    uses: getdoover/workflows/.github/workflows/app.yml@main
+    with:
+      # The app lives in device_app/, not the repo root.
+      app: device_app
+    secrets: inherit

@@ -1488,8 +1488,8 @@ def test_classified_detections_always_notify():
     assert events == ["person", "vehicle"]
 
 
-def test_third_tab_is_empty_and_still_present():
-    """The alert switches are gone; the tab keeps its place so the layout doesn't shift."""
+def test_third_tab_is_object_detections():
+    """The alert switches are gone; the third tab now shows object detections."""
     import inspect
 
     from camera_app import app_ui
@@ -1499,9 +1499,7 @@ def test_third_tab_is_empty_and_still_present():
     # (The names still appear in a comment explaining why they went, which is the point.)
     assert 'name="alert_me_on' not in source
     assert "ui.Switch" not in source
-    # The container is still built and still handed to the TabContainer.
-    assert 'name="detection"' in source
-    assert "children=[self.history, *live_views, container]" in source
+    assert 'children=[self.history, *live_views, ObjectDetections("Object Detections")]' in source
 
 
 def test_zone_threshold_seconds_round_trip():

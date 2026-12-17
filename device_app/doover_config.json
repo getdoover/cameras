@@ -2,19 +2,17 @@
     "doover_camera": {
         "name": "doover_camera",
         "display_name": "IP Camera",
-        "description": "App to view and manage IP cameras. Choose between Dahua PTZ or Fixed, UniFi and more.",
-        "long_description": "README.md",
         "type": "DEV",
         "visibility": "PUB",
         "allow_many": true,
+        "description": "App to view and manage IP cameras. Choose between Dahua PTZ or Fixed, UniFi and more.",
+        "long_description": "README.md",
         "depends_on": [
             "platform_interface",
             "rtsp_to_web_app"
         ],
-        "image_name": "ghcr.io/getdoover/cameras:main",
-        "container_registry_profile": "88953909-e9c4-4f81-9ec0-56239d4b0a2e",
-        "build_args": "--platform linux/amd64,linux/arm64",
-        "container_registry_profile_id": "93955828574386692",
-        "organisation_id": null
+        "organisation_id": null,
+        "image_name": "registry.doover.com/apps/doover_camera:main",
+        "build_args": "--platform linux/amd64,linux/arm64"
     }
 }
