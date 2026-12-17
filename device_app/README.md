@@ -173,9 +173,9 @@ storage — the `record` linkage would arm and silently write nothing.
 
 ### Hanwha Vision PTZ (e.g. QNP-6250R)
 
-Driven over **ONVIF**, with SUNAPI used only to switch the camera's analytics on. Live
-view, snapshots, PTZ, presets (including the preset tour on each snapshot), events and
-the camera's clock all work.
+Driven over **ONVIF**, with SUNAPI used only for the analytics settings (motion detection
+and its regions). Live view, snapshots, PTZ, presets (including the preset tour on each
+snapshot), events, detection zones and the camera's clock all work.
 
 **Settings**
 
@@ -199,7 +199,19 @@ intruder alarm** (Doovit strobe/horn, notification, snapshot), and are ignored b
 The camera has no alarm relay of its own. With the intruder alarm on and *Configure
 Camera* on, the app switches the camera's analytics from `Off` to motion detection;
 analytics that's already set up (e.g. line/area rules drawn in the camera's web page)
-is left alone. Detection zones can't be drawn from Doover for this camera yet.
+is left alone.
+
+**Detection zones** are written to the camera's motion regions: up to 8 zones of 4-8
+points, each with a sensitivity and a dwell time of 0-5s (the region's "duration").
+There are no targets to pick, since the camera can't classify. Each region's motion
+event says which region fired, so a detection is matched to its zone: the zone's name
+goes on intruder events, and its notify setting applies. With no zones the camera keeps
+its factory region covering the whole frame, so motion anywhere counts; that region
+isn't listed as a zone. Drawing zones turns motion detection on if it's off. The
+regions are in image coordinates and belong to the camera's main analytics settings,
+not to a preset, so they stay where they are on screen when the camera moves. Line and
+area (intelligent video) rules still have to be set up in the camera's web page: their
+events don't say which line or area fired.
 
 **Clock.** The camera's clock is manual and resets (to 1 January 2000) on a power cut,
 and it can't reach NTP from the Doovit's LAN. The app sets it over ONVIF from the
@@ -494,7 +506,7 @@ entry — starting up isn't somebody editing zones).
 
 | Field | Meaning |
 |---|---|
-| `points` | `[x, y]` pairs, **normalised `0.0`–`1.0`, origin top-left, y down** — the same space as an overlay on the video element. Engines convert to native (Hikvision `0–1000`, Dahua `0–8191`) |
+| `points` | `[x, y]` pairs, **normalised `0.0`–`1.0`, origin top-left, y down** — the same space as an overlay on the video element. Engines convert to native (Hikvision `0–1000`, Dahua `0–8191`, Hanwha pixels) |
 | `id` | Zone/rule slot, **numbered per kind**. Hikvision renumbers by position; on Dahua this must match an existing IVS rule |
 | `kind` | What the zone is for: `intrusion`, `excluded_area`, `ppe`, `anpr`. Defaults to `intrusion`. See below |
 | `notify` | Whether a detection in this zone raises a notification. Defaults per kind (`default_notify` in `capabilities.kinds`) |

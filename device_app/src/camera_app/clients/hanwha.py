@@ -17,9 +17,10 @@ So this speaks ONVIF directly: a handful of SOAP envelopes posted over aiohttp w
 digest middleware, parsed with ElementTree. That covers device info, the clock, Media2
 streams and snapshots, PTZ, presets and pull-point events.
 
-SUNAPI (``/stw-cgi``) only covers what ONVIF can't: the analytics settings. The
+SUNAPI (``/stw-cgi``) only covers what ONVIF can't: the analytics settings (motion
+detection on/off, and the motion regions that detection zones are written to). The
 camera's ONVIF Analytics service supports rules but no modules, and has no metadata, so
-the detection settings exist only in SUNAPI.
+those settings exist only in SUNAPI.
 
 The camera has no object classification. Its events are motion, line/area intelligent
 video (which doesn't know what crossed), tampering and auto-tracking. See
@@ -202,6 +203,33 @@ def _simple_items(message: ET.Element, section: str) -> dict:
     return {si.get("Name"): si.get("Value") for si in block.iter(_q("tt", "SimpleItem"))}
 
 
+def _json_failed(body: bytes) -> bool:
+    if not body.lstrip().startswith(b"{"):
+        return False
+    try:
+        return json.loads(body).get("Response") == "Fail"
+    except (ValueError, AttributeError):
+        return False
+
+
+@dataclass
+class MotionRegion:
+    """One of the camera's motion-detection regions (a SUNAPI ``ROI``).
+
+    ``points`` are in the camera's pixel space, ``0..width-1`` by ``0..height-1``.
+    ``mode`` is ``Inside`` (motion here counts) or ``Outside`` (motion here is
+    ignored). ``duration`` is how many seconds (0-5) motion must last before it
+    raises an event.
+    """
+
+    index: int
+    points: list
+    mode: str = "Inside"
+    sensitivity: int = 80
+    threshold: int = 5
+    duration: int = 0
+
+
 def _range(space: ET.Element, axis: str) -> tuple[float, float] | None:
     rng = _find(space, f"{axis}Range")
     if rng is None:
@@ -304,7 +332,12 @@ class HanwhaClient:
         return root
 
     async def sunapi(self, cgi: str, submenu: str, action: str, **params) -> bytes:
-        """Call a SUNAPI CGI. SUNAPI says ``NG`` in the body, with HTTP 200, to fail."""
+        """Call a SUNAPI CGI.
+
+        SUNAPI fails with HTTP 200 and says so in the body: ``NG`` from the older
+        key=value CGIs, ``"Response": "Fail"`` from the JSON ones (e.g. a region with
+        too few points comes back as error 604, "Invalid Input Value(s)").
+        """
         query = {"msubmenu": submenu, "action": action, **params}
         session = self._ensure_session()
         async with session.get(
@@ -313,7 +346,7 @@ class HanwhaClient:
             timeout=aiohttp.ClientTimeout(total=TIMEOUT_SECONDS),
         ) as resp:
             body = await resp.read()
-        if resp.status >= 400 or body.startswith(b"NG"):
+        if resp.status >= 400 or body.startswith(b"NG") or _json_failed(body):
             raise HanwhaError(
                 f"SUNAPI {cgi} {submenu}/{action} failed (HTTP {resp.status}): "
                 f"{body[:200].decode(errors='replace').strip()}"
@@ -629,6 +662,65 @@ class HanwhaClient:
             "set",
             Channel="0",
             DetectionType=detection_type,
+        )
+
+    async def get_motion_regions(self) -> tuple[list[MotionRegion], tuple[int, int]]:
+        """The motion-detection regions, and the ``(width, height)`` they're drawn in.
+
+        These are the camera's main analytics settings. A PTZ can also hold separate
+        analytics per preset (SUNAPI ``presetvideoanalysis2``), which these don't cover.
+        """
+        body = await self.sunapi("eventsources.cgi", "videoanalysis2", "view")
+        config = json.loads(body)["VideoAnalysis"][0]
+
+        # The frame size the coordinates are in. The motion-detection object size
+        # limit is the whole frame, so it doubles as the frame size; 1080p otherwise.
+        width, height = 1920, 1080
+        for size in config.get("ObjectSizeByDetectionTypes", []):
+            if size.get("DetectionType") == "MotionDetection":
+                try:
+                    w, h = size["MaximumObjectSizeInPixels"].split(",")
+                    width, height = int(w), int(h)
+                except (KeyError, ValueError):
+                    pass
+
+        regions = [
+            MotionRegion(
+                index=int(roi["ROI"]),
+                points=[(int(c["x"]), int(c["y"])) for c in roi.get("Coordinates", [])],
+                mode=roi.get("Mode", "Inside"),
+                sensitivity=int(roi.get("SensitivityLevel", 80)),
+                threshold=int(roi.get("ThresholdLevel", 5)),
+                duration=int(roi.get("Duration", 0)),
+            )
+            for roi in config.get("ROIs", [])
+        ]
+        return regions, (width, height)
+
+    async def set_motion_region(self, region: MotionRegion):
+        """Create or replace one region. The camera takes 4 to 8 points."""
+        prefix = f"ROI.{region.index}"
+        await self.sunapi(
+            "eventsources.cgi",
+            "videoanalysis2",
+            "set",
+            Channel="0",
+            **{
+                f"{prefix}.Coordinate": ",".join(f"{x},{y}" for x, y in region.points),
+                f"{prefix}.Mode": region.mode,
+                f"{prefix}.SensitivityLevel": str(region.sensitivity),
+                f"{prefix}.ThresholdLevel": str(region.threshold),
+                f"{prefix}.Duration": str(region.duration),
+            },
+        )
+
+    async def remove_motion_region(self, index: int):
+        await self.sunapi(
+            "eventsources.cgi",
+            "videoanalysis2",
+            "remove",
+            Channel="0",
+            ROIIndex=str(index),
         )
 
     # --- Events ---

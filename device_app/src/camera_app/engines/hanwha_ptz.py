@@ -2,12 +2,14 @@
 
 Built on a QNP-6250R. PTZ, presets, snapshots, the clock and events all go over ONVIF
 (see ``clients/hanwha.py`` for why that's a hand-rolled client rather than
-onvif-zeep-async); SUNAPI is only used to switch the camera's analytics on.
+onvif-zeep-async); SUNAPI is only used for the analytics settings: switching motion
+detection on, and the motion regions that detection zones are written to.
 
 **What the camera can detect.** Nothing classified: it has no person or vehicle
 detection, over ONVIF or SUNAPI. It reports:
 
-* motion, on the standard ``tns1:VideoSource/MotionAlarm`` topic;
+* motion, per motion region on ``tnssamsung:MotionDetection`` (and for the whole
+  camera on the standard ``tns1:VideoSource/MotionAlarm``);
 * line crossing and area enter/exit from its intelligent video rules
   (``tnssamsung:VideoAnalytics``), which also don't know *what* crossed;
 * tampering and auto-tracking.
@@ -16,6 +18,12 @@ Motion and intelligent video both become :attr:`MotionDetectEventType.motion`, t
 same as Hikvision's unclassified VMD. The app acts on that only for the night
 intruder alarm, so by day this camera doesn't trigger snapshots or notifications, the
 same as an ANPR camera's motion. Tampering is logged.
+
+**Detection zones** are the camera's motion regions: up to 8 polygons of 4-8 points.
+A region's motion event says which region fired, so the app can tell which zone it was
+and apply that zone's settings. With no zones drawn, the camera keeps one region
+covering the whole frame (its factory state), so motion anywhere still counts; that
+region isn't shown as a zone.
 
 **The camera's clock.** It's set to manual and can't be pointed at NTP: the camera sits
 on the Doovit's LAN, which normally has no internet route, and shouldn't have one. So
@@ -30,7 +38,14 @@ from datetime import datetime, timedelta, timezone
 from pydoover.models import File
 
 from ..clients.hanwha import HanwhaClient, OnvifEvent
-from ..events import MotionDetectEvent, MotionDetectEventType
+from ..clients.hanwha import MotionRegion
+from ..events import (
+    RULE_FIELD_DETECTION,
+    DetectionZone,
+    MotionDetectEvent,
+    MotionDetectEventType,
+    ZoneKind,
+)
 from .base import CameraBase
 from .onvif_ptz import OnvifPTZMixin
 
@@ -54,6 +69,17 @@ CONTINUATION_EVERY_SECS = 5
 DEFAULT_DETECTION_TYPE = "MotionDetection"
 
 
+# Region limits, read off the QNP-6250R's SUNAPI attributes: 8 regions, 4 to 8 points
+# each (3 is refused with error 604), sensitivity 1-100, duration 0-5s.
+MAX_REGIONS = 8
+MIN_REGION_POINTS = 4
+MAX_REGION_POINTS = 8
+MAX_REGION_DURATION_SECS = 5
+
+# What a zone written without a sensitivity gets: the camera's own default.
+DEFAULT_REGION_SENSITIVITY = 80
+
+
 def _truthy(value) -> bool:
     return str(value).strip().lower() in ("1", "true")
 
@@ -66,6 +92,32 @@ class HanwhaPTZCamera(OnvifPTZMixin, CameraBase):
     # or wrong views.
     PRESET_SETTLE_SECS = 5.0
 
+    ZONE_CAPABILITIES = {
+        "supported": True,
+        "max_zones": MAX_REGIONS,
+        "min_points": MIN_REGION_POINTS,
+        "max_points": MAX_REGION_POINTS,
+        # The camera can't classify, so a zone is about where, never what.
+        "targets": [],
+        "supports_per_zone_targets": False,
+        "supports_sensitivity": True,
+        # The region's duration: how long motion must last before it counts.
+        "supports_threshold": True,
+        "threshold_min": 0,
+        "threshold_max": MAX_REGION_DURATION_SECS,
+        # A region has no on/off of its own; a zone is removed, not disabled.
+        "supports_disable": False,
+        "supports_notify": True,
+        "kinds": {
+            ZoneKind.intrusion.value: {
+                "display_name": "Regular",
+                "max_zones": MAX_REGIONS,
+                "supports_threshold": True,
+                "default_notify": DetectionZone.default_notify(ZoneKind.intrusion),
+            },
+        },
+    }
+
     def __init__(self, config, motion_detect_callback, sync_presets_func, clear_active_preset_func):
         super().__init__(config)
         self.last_position = None
@@ -77,8 +129,11 @@ class HanwhaPTZCamera(OnvifPTZMixin, CameraBase):
 
         self.event_subscription_task: asyncio.Task = None
         self._continuation_task: asyncio.Task = None
-        # Sources the camera currently says have motion, e.g. ("MotionAlarm", token).
+        # Sources the camera currently says have motion, e.g. ("MotionDetection", 2).
         self._active: set = set()
+        # Whether this camera reports motion per region. Every Hanwha seen so far does,
+        # and then MotionAlarm (the same motion, without the region) is ignored.
+        self._has_region_events = False
 
         self._clock_checked_at: datetime = None
 
@@ -214,12 +269,32 @@ class HanwhaPTZCamera(OnvifPTZMixin, CameraBase):
         # not something happening now, so it never raises an alarm, but it does seed
         # which sources are already active.
         match event.name:
+            case "MotionDetection":
+                # Per region. The camera numbers windows from 0 and regions from 1:
+                # window 1 fired exactly while SUNAPI's event status showed region 2.
+                self._has_region_events = True
+                try:
+                    region = int(event.source.get("Window")) + 1
+                except (TypeError, ValueError):
+                    return
+                await self._on_state(
+                    ("MotionDetection", region),
+                    _truthy(event.data.get("Motion")),
+                    event,
+                    rule=RULE_FIELD_DETECTION,
+                    region_ids=[region],
+                )
             case "MotionAlarm":
+                # The same motion as the per-region events, for the whole camera. Only
+                # used on a camera that doesn't report regions.
+                if self._has_region_events:
+                    return
                 key = ("MotionAlarm", event.source.get("Source"))
                 await self._on_state(key, _truthy(event.data.get("State")), event)
             case "VideoAnalytics":
                 # Intelligent video: line crossing / area enter / exit. Keyed by action
-                # so a crossing and an entry at once are two detections.
+                # so a crossing and an entry at once are two detections. The event
+                # doesn't say which line or area, so these never match a zone.
                 action = event.data.get("Action") or "unknown"
                 key = ("VideoAnalytics", action)
                 await self._on_state(key, _truthy(event.data.get("State")), event)
@@ -230,11 +305,16 @@ class HanwhaPTZCamera(OnvifPTZMixin, CameraBase):
                 if _truthy(event.data.get("Tracking")):
                     log.info("Camera auto-tracking started.")
             case _:
-                # Includes Hanwha's per-window MotionDetection, which fires alongside
-                # MotionAlarm for the same motion; MotionAlarm is the one acted on.
                 log.debug(f"Ignoring camera event {event.topic}: {event.data}")
 
-    async def _on_state(self, key, active: bool, event: OnvifEvent):
+    async def _on_state(
+        self,
+        key,
+        active: bool,
+        event: OnvifEvent,
+        rule: str = None,
+        region_ids: list = None,
+    ):
         was_active = key in self._active
         if active:
             self._active.add(key)
@@ -249,7 +329,12 @@ class HanwhaPTZCamera(OnvifPTZMixin, CameraBase):
         if event.time:
             data["time"] = event.time.isoformat()
         await self.on_motion_event_callback(
-            MotionDetectEvent(MotionDetectEventType.motion, data, rule=key[0])
+            MotionDetectEvent(
+                MotionDetectEventType.motion,
+                data,
+                rule=rule or key[0],
+                region_ids=region_ids,
+            )
         )
         self._ensure_continuations()
 
@@ -269,6 +354,96 @@ class HanwhaPTZCamera(OnvifPTZMixin, CameraBase):
                 )
             except Exception as e:
                 log.warning(f"Continuation handler failed: {e}", exc_info=e)
+
+    # --- Detection zones ---
+
+    @staticmethod
+    def _full_frame(size: tuple) -> list:
+        width, height = size
+        return [(0, 0), (width - 1, 0), (width - 1, height - 1), (0, height - 1)]
+
+    @classmethod
+    def _is_factory_region(cls, region: MotionRegion, size: tuple) -> bool:
+        """The whole-frame region 1 the camera ships with, and that no zones restores."""
+        return (
+            region.index == 1
+            and region.mode == "Inside"
+            and sorted(region.points) == sorted(cls._full_frame(size))
+        )
+
+    async def get_detection_zones(self) -> list:
+        regions, size = await self.client.get_motion_regions()
+        width, height = size
+        zones = []
+        for region in regions:
+            # "Outside" regions exclude motion rather than detect it; they're left to
+            # whoever drew them in the camera's web page.
+            if region.mode != "Inside" or self._is_factory_region(region, size):
+                continue
+            zones.append(
+                DetectionZone(
+                    id=region.index,
+                    points=[(x / (width - 1), y / (height - 1)) for x, y in region.points],
+                    sensitivity=region.sensitivity,
+                    threshold_secs=region.duration,
+                    kind=ZoneKind.intrusion,
+                )
+            )
+        return zones
+
+    async def set_detection_zones(self, zones: list) -> None:
+        """Write zones to motion regions 1..n, in order, and remove the rest.
+
+        Numbered by position, the same as the app numbers its zone records, so the two
+        line up. With no zones, region 1 goes back to covering the whole frame, so
+        clearing the zones means "motion anywhere" rather than "no motion at all".
+        """
+        zones = [z for z in zones if z.kind is ZoneKind.intrusion]
+        if len(zones) > MAX_REGIONS:
+            raise ValueError(f"This camera has {MAX_REGIONS} motion regions, got {len(zones)} zones")
+        for n, zone in enumerate(zones, start=1):
+            if not MIN_REGION_POINTS <= len(zone.points) <= MAX_REGION_POINTS:
+                raise ValueError(
+                    f"Zone {n} needs between {MIN_REGION_POINTS} and "
+                    f"{MAX_REGION_POINTS} points, got {len(zone.points)}"
+                )
+
+        existing, size = await self.client.get_motion_regions()
+        width, height = size
+
+        wanted = []
+        for n, zone in enumerate(zones, start=1):
+            sensitivity = zone.sensitivity if zone.sensitivity is not None else DEFAULT_REGION_SENSITIVITY
+            duration = zone.threshold_secs or 0
+            wanted.append(
+                MotionRegion(
+                    index=n,
+                    points=[
+                        (round(x * (width - 1)), round(y * (height - 1)))
+                        for x, y in zone.points
+                    ],
+                    sensitivity=max(1, min(100, sensitivity)),
+                    duration=max(0, min(MAX_REGION_DURATION_SECS, duration)),
+                )
+            )
+        if not wanted:
+            wanted.append(MotionRegion(index=1, points=self._full_frame(size)))
+
+        keep = {r.index for r in wanted}
+        for region in existing:
+            if region.index not in keep and region.mode == "Inside":
+                await self.client.remove_motion_region(region.index)
+        for region in wanted:
+            await self.client.set_motion_region(region)
+
+        # Zones only detect anything while motion detection is on.
+        current = await self.client.get_detection_type()
+        enabled = {"Off": "MotionDetection", "IntelligentVideo": "MDAndIV"}.get(current)
+        if enabled:
+            await self.client.set_detection_type(enabled)
+            log.info(f"Camera analytics was {current}; set it to {enabled} for the zones.")
+
+        log.info(f"Wrote {len(zones)} detection zone(s) to the camera.")
 
     # --- Media / housekeeping ---
 

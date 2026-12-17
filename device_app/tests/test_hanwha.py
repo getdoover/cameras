@@ -108,13 +108,23 @@ def test_line_crossing_is_keyed_by_action():
     assert all(e.rule == "VideoAnalytics" for e in received)
 
 
-def test_per_window_motion_is_ignored_in_favour_of_motion_alarm():
+def test_region_motion_names_the_zone_and_replaces_motion_alarm():
     engine, received = _engine()
-    event = _event(
-        "MotionDetection", {"Motion": "1"}, source={"Channel": "0", "Window": "0"}
-    )
-    asyncio.run(engine.on_camera_event(event))
-    assert received == []
+    window = {"Channel": "0", "Window": "1"}
+
+    async def run():
+        await engine.on_camera_event(
+            _event("MotionDetection", {"Motion": "0"}, operation="Initialized", source=window)
+        )
+        await engine.on_camera_event(_event("MotionDetection", {"Motion": "1"}, source=window))
+        # Fires alongside for the same motion; ignored once the camera reports regions.
+        await engine.on_camera_event(_event("MotionAlarm", {"State": "true"}))
+        engine._continuation_task.cancel()
+
+    asyncio.run(run())
+    assert len(received) == 1
+    assert received[0].rule == "FieldDetection"
+    assert received[0].region_ids == [2]
 
 
 def test_continuations_run_while_motion_lasts(monkeypatch):
@@ -235,3 +245,68 @@ def test_invalid_preset_names_are_refused_before_the_camera(name):
     client.profile_token = "DefaultProfile-02-0"
     with pytest.raises(ValueError, match="1-12 letters or digits"):
         asyncio.run(client.create_preset(name))
+
+
+# --- Zones ---
+
+
+class _RegionClient:
+    def __init__(self, regions):
+        self.regions = {r.index: r for r in regions}
+        self.detection = "Off"
+
+    async def get_motion_regions(self):
+        return sorted(self.regions.values(), key=lambda r: r.index), (1920, 1080)
+
+    async def set_motion_region(self, region):
+        self.regions[region.index] = region
+
+    async def remove_motion_region(self, index):
+        del self.regions[index]
+
+    async def get_detection_type(self):
+        return self.detection
+
+    async def set_detection_type(self, value):
+        self.detection = value
+
+
+def test_zones_round_trip_through_motion_regions():
+    from camera_app.clients.hanwha import MotionRegion
+    from camera_app.events import DetectionZone
+
+    engine, _ = _engine()
+    full = [(0, 0), (1919, 0), (1919, 1079), (0, 1079)]
+    engine.client = _RegionClient(
+        [MotionRegion(1, full), MotionRegion(3, full), MotionRegion(4, full, mode="Outside")]
+    )
+    # The factory whole-frame region isn't a zone.
+    assert [z.id for z in asyncio.run(engine.get_detection_zones())] == [3]
+
+    left = [(0.0, 0.0), (0.5, 0.0), (0.5, 1.0), (0.0, 1.0)]
+    asyncio.run(engine.set_detection_zones([DetectionZone(7, left, sensitivity=60, threshold_secs=9)]))
+
+    client = engine.client
+    assert sorted(client.regions) == [1, 4]  # 3 removed; the Outside region left alone
+    assert client.regions[1].points == [(0, 0), (960, 0), (960, 1079), (0, 1079)]
+    assert client.regions[1].sensitivity == 60
+    assert client.regions[1].duration == 5  # clamped to the camera's 0-5s
+    assert client.detection == "MotionDetection"
+
+    zones = asyncio.run(engine.get_detection_zones())
+    assert [(z.id, z.sensitivity, z.threshold_secs) for z in zones] == [(1, 60, 5)]
+
+    # Clearing every zone restores the whole frame, and that isn't shown as a zone.
+    asyncio.run(engine.set_detection_zones([]))
+    assert client.regions[1].points == full
+    assert asyncio.run(engine.get_detection_zones()) == []
+
+
+def test_zone_with_too_few_points_is_refused():
+    from camera_app.events import DetectionZone
+
+    engine, _ = _engine()
+    engine.client = _RegionClient([])
+    triangle = [(0.1, 0.1), (0.5, 0.1), (0.3, 0.5)]
+    with pytest.raises(ValueError, match="between 4 and 8 points"):
+        asyncio.run(engine.set_detection_zones([DetectionZone(1, triangle)]))
