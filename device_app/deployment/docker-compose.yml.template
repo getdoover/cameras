@@ -14,7 +14,12 @@
 {%- set needs_ffmpeg = camera_snapshot_config.mode == "Video" or camera_type in ["UniFi (Generic)", "Generic IP"] or intruder_alarm_config.event_video -%}
 services:
   cameras:
-    image: ghcr.io/getdoover/cameras:{{ "main-full" if needs_ffmpeg else "main" }}
+    # Devices only run images signed with Doover's key. The slim image is built and
+    # signed by the shared Doover workflow, and IMAGE_NAME pins this release's digest.
+    # The ffmpeg "full" image is still only built to ghcr by the old workflow,
+    # because the shared one builds just the Dockerfile's last stage (slim). Until
+    # it's signed too, installs that need ffmpeg will fail signature checks on deploy.
+    image: {{ "ghcr.io/getdoover/cameras:main-full" if needs_ffmpeg else (IMAGE_NAME | default("registry.doover.com/apps/doover_camera:main")) }}
     restart: unless-stopped
     network_mode: host
     volumes:
