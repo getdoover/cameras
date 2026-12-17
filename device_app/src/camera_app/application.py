@@ -23,6 +23,7 @@ from .engines.dahua_base import DahuaCameraBase
 from .engines.dahua_fixed import DahuaFixedCamera
 from .engines.generic import GenericRTSPCamera
 from .engines.bosch_ptz import BoschPTZCamera
+from .engines.hanwha_ptz import HanwhaPTZCamera
 from .engines.hikvision_thermal import HikVisionThermal
 from .engines.hikvision_anpr import HikvisionANPRCamera
 from .engines.hikvision_acusense import HikvisionAcuSenseCamera
@@ -191,6 +192,13 @@ class CameraApplication(Application):
                     self.sync_presets,
                     self.clear_preset,
                 )
+            case CameraType.hanwha_ptz:
+                self.engine = HanwhaPTZCamera(
+                    self.config,
+                    self.on_motion_event_callback,
+                    self.sync_presets,
+                    self.clear_preset,
+                )
             case CameraType.hikvision_thermal:
                 self.engine = HikVisionThermal(self.config)
             case CameraType.hikvision_anpr:
@@ -314,10 +322,11 @@ class CameraApplication(Application):
         return {"sdp": answer, "request_id": payload.request_id}
 
     async def main_loop(self):
-        # The camera's clock is manual and resets to 2019 on a power cut, taking its
-        # arming schedule and recording search down with it — so re-check it here
-        # rather than only at setup. No-ops unless it has actually drifted.
-        if isinstance(self.engine, HikvisionAcuSenseCamera):
+        # The camera's clock is manual and resets on a power cut (to 2019 on an
+        # AcuSense, 2000 on a Hanwha), taking its arming schedule, recording search
+        # and event times down with it — so re-check it here rather than only at
+        # setup. No-ops unless it has actually drifted.
+        if isinstance(self.engine, (HikvisionAcuSenseCamera, HanwhaPTZCamera)):
             await self.engine.sync_camera_clock()
 
         await self.update_alarm_schedule()
@@ -446,12 +455,17 @@ class CameraApplication(Application):
         self._frozen_stream_failures = 0
         await self.tags.last_onvif_reboot.set(now_ms)
         try:
-            reply = await onvif_reboot(
-                conn.address.value,
-                conn.control_port.value,
-                conn.username.value,
-                conn.password.value,
-            )
+            # An engine with its own reboot uses it: Hanwha cameras can't be reached
+            # by the onvif-zeep-async client that onvif_reboot uses.
+            if hasattr(self.engine, "reboot"):
+                reply = await self.engine.reboot()
+            else:
+                reply = await onvif_reboot(
+                    conn.address.value,
+                    conn.control_port.value,
+                    conn.username.value,
+                    conn.password.value,
+                )
         except Exception as e:
             log.error(f"ONVIF reboot failed: {e}")
             return
@@ -1175,11 +1189,12 @@ class CameraApplication(Application):
             f"{f' in {self._describe_zones(zones)}' if zones else ''}."
         )
 
-        # Night intruder handling — applies to the Hikvision event cameras when
-        # their intruder alarm is armed and we're in the night window. Covers
-        # unclassified motion (ANPR VMD) and classified person/vehicle (AcuSense).
+        # Night intruder handling — applies to the Hikvision event cameras and Hanwha
+        # when their intruder alarm is armed and we're in the night window. Covers
+        # unclassified motion (ANPR VMD, Hanwha motion / line / area) and classified
+        # person/vehicle (AcuSense).
         intruder_engine = isinstance(
-            self.engine, (HikvisionANPRCamera, HikvisionAcuSenseCamera)
+            self.engine, (HikvisionANPRCamera, HikvisionAcuSenseCamera, HanwhaPTZCamera)
         )
         if (
             intruder_engine

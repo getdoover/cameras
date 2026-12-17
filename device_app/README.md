@@ -22,7 +22,7 @@ App to view and manage IP cameras. Choose between Dahua PTZ or Fixed, UniFi and 
 
 | Setting | Description | Default |
 |---------|-------------|---------|
-| **Camera Type** | Type of camera (Dahua PTZ/Fixed/Generic, UniFi Generic, Generic IP, Hikvision Thermal, Hikvision ANPR, Hikvision AcuSense, Bosch PTZ) | `Dahua (Generic)` |
+| **Camera Type** | Type of camera (Dahua PTZ/Fixed/Generic, UniFi Generic, Generic IP, Hikvision Thermal, Hikvision ANPR, Hikvision AcuSense, Bosch PTZ, Hanwha PTZ) | `Dahua (Generic)` |
 | **Camera Username** | Username to login to camera control | `None` |
 | **Camera Password** | Password to login to camera control | `None` |
 | **IP Address** | IP address of camera (e.g. 192.168.50.100) | `Required` |
@@ -170,6 +170,47 @@ storage — the `record` linkage would arm and silently write nothing.
 > `/P` DeepinView camera. PPE/hard-hat still needs server-side inference.
 
 <br/>
+
+### Hanwha Vision PTZ (e.g. QNP-6250R)
+
+Driven over **ONVIF**, with SUNAPI used only to switch the camera's analytics on. Live
+view, snapshots, PTZ, presets (including the preset tour on each snapshot), events and
+the camera's clock all work.
+
+**Settings**
+
+| Setting | Value |
+|---------|-------|
+| **Camera Type** | `Hanwha (PTZ)` |
+| **RTSP Channel** | `profile2/media.smp` (the H.264 profile) |
+| **Control Port** | leave at `80`: it's read as HTTPS on 443. Give the HTTPS port if it isn't 443. |
+
+**HTTPS only.** Out of the box these cameras only serve HTTPS (port 80 just redirects),
+and they reject ONVIF's WS-Security login but accept HTTP digest. So the app uses its
+own small ONVIF client over HTTPS rather than onvif-zeep-async, and there's no need to
+open plain HTTP on the camera. The camera's certificate comes from Hanwha's private CA
+and names the camera by MAC address, so it isn't verified.
+
+**No person/vehicle detection.** The QNP-6250R has no object classification, over
+ONVIF or SUNAPI. What it reports is unclassified: motion, line crossing and area
+enter/exit (its "intelligent video" rules), tampering and auto-tracking. Motion and
+line/area events are treated like Hikvision ANPR's motion: they drive the **night
+intruder alarm** (Doovit strobe/horn, notification, snapshot), and are ignored by day.
+The camera has no alarm relay of its own. With the intruder alarm on and *Configure
+Camera* on, the app switches the camera's analytics from `Off` to motion detection;
+analytics that's already set up (e.g. line/area rules drawn in the camera's web page)
+is left alone. Detection zones can't be drawn from Doover for this camera yet.
+
+**Clock.** The camera's clock is manual and resets (to 1 January 2000) on a power cut,
+and it can't reach NTP from the Doovit's LAN. The app sets it over ONVIF from the
+Doovit's own clock, and corrects it if it drifts by more than 5s (checked every minute),
+unless *Configure Camera* is off.
+
+**Preset names** can only be 1-12 letters or digits: no spaces or punctuation.
+
+**Preset tour timing.** Each preset's snapshot waits 5s after the camera stops moving:
+for about 2s it keeps serving frames from before the move, and zoomed-in views take
+several seconds to focus.
 
 ### Snapshot & video messages
 
