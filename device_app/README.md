@@ -183,7 +183,15 @@ snapshot), events, detection zones and the camera's clock all work.
 |---------|-------|
 | **Camera Type** | `Hanwha (PTZ)` |
 | **RTSP Channel** | `profile2/media.smp` (the H.264 profile) |
+| **RTSP Sub-stream Channel** | `profile10/media.smp` (the camera's "MOBILE" profile), for a light live view |
 | **Control Port** | leave at `80`: it's read as HTTPS on 443. Give the HTTPS port if it isn't 443. |
+
+**Stream quality.** Snapshots are full-resolution stills (1920×1080, about 250 KB), and
+each comes with a 640 px thumbnail the app shrinks from a still. Live view uses the
+sub-stream when one is set. Out of the box the MOBILE profile is 320×240, so set it in
+the camera's web page (or SUNAPI `media.cgi?msubmenu=videoprofile&action=update`) to
+something like 640×360, 10 fps, H.264 VBR capped at 512 kbps. That's light enough for a
+cellular link, where the 1080p main stream at 25 fps and up to 4 Mbps isn't.
 
 **HTTPS only.** Out of the box these cameras only serve HTTPS (port 80 just redirects),
 and they reject ONVIF's WS-Security login but accept HTTP digest. So the app uses its
@@ -203,6 +211,9 @@ is left alone.
 
 **Detection zones** are written to the camera's motion regions: up to 8 zones of 4-8
 points, each with a sensitivity and a dwell time of 0-5s (the region's "duration").
+New zones default to sensitivity 50, a 3s dwell and a 15% threshold (the share of the
+zone that must change), well below the camera's own 80 / 0s / 5%. At the camera's
+defaults it reported "motion" every 30s through dusk with nobody there.
 There are no targets to pick, since the camera can't classify. Each region's motion
 event says which region fired, so a detection is matched to its zone: the zone's name
 goes on intruder events, and its notify setting applies. With no zones the camera keeps

@@ -32,9 +32,11 @@ bench had reset to 1 January 2000.
 """
 
 import asyncio
+import io
 import logging
 from datetime import datetime, timedelta, timezone
 
+from PIL import Image
 from pydoover.models import File
 
 from ..clients.hanwha import HanwhaClient, OnvifEvent
@@ -46,7 +48,7 @@ from ..events import (
     MotionDetectEventType,
     ZoneKind,
 )
-from .base import CameraBase
+from .base import CameraBase, THUMBNAIL_FILENAME, THUMBNAIL_WIDTH
 from .onvif_ptz import OnvifPTZMixin
 
 log = logging.getLogger(__name__)
@@ -85,6 +87,18 @@ DEFAULT_REGION_SENSITIVITY = 50
 # Percent of the zone that must change before it counts; not exposed in the zone editor.
 DEFAULT_REGION_THRESHOLD = 15
 DEFAULT_REGION_DURATION_SECS = 3
+
+
+def _shrink_jpeg(data: bytes, width: int) -> bytes:
+    """Scale a JPEG down to ``width`` pixels wide, keeping its aspect ratio."""
+    with Image.open(io.BytesIO(data)) as img:
+        img.draft("RGB", (width, width))  # let the decoder skip detail we'd throw away
+        img = img.convert("RGB")
+        if img.width > width:
+            img = img.resize((width, round(img.height * width / img.width)), Image.LANCZOS)
+        out = io.BytesIO()
+        img.save(out, "JPEG", quality=75, optimize=True)
+        return out.getvalue()
 
 
 def _truthy(value) -> bool:
@@ -473,6 +487,29 @@ class HanwhaPTZCamera(OnvifPTZMixin, CameraBase):
             filename="snapshot.jpg",
             data=snap,
             size=len(snap),
+            content_type="image/jpeg",
+        )
+
+    async def get_thumbnail(self) -> File:
+        """A 640px-wide JPEG of the current view, for the gallery and timeline.
+
+        The base class grabs a frame with ffmpeg, which the slim image doesn't carry,
+        so Hanwha snapshots went up with no thumbnail and the gallery loaded each
+        full 1080p still instead. The camera can't hand over a small still itself (its
+        snapshot is full resolution whichever profile is asked for), so shrink one
+        here. It's taken before the PTZ moves on, like any thumbnail, so it shows the
+        same view as the snapshot beside it.
+        """
+        try:
+            snap = await self.client.get_snapshot()
+            data = await asyncio.to_thread(_shrink_jpeg, snap, THUMBNAIL_WIDTH)
+        except Exception as e:
+            log.info(f"Couldn't build a thumbnail: {e}")
+            return None
+        return File(
+            filename=THUMBNAIL_FILENAME,
+            data=data,
+            size=len(data),
             content_type="image/jpeg",
         )
 
