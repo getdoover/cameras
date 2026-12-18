@@ -76,8 +76,15 @@ MIN_REGION_POINTS = 4
 MAX_REGION_POINTS = 8
 MAX_REGION_DURATION_SECS = 5
 
-# What a zone written without a sensitivity gets: the camera's own default.
-DEFAULT_REGION_SENSITIVITY = 80
+# What a zone gets for anything it doesn't set. Deliberately calmer than the camera's
+# own defaults (sensitivity 80, threshold 5%, no minimum duration): at those, a bench
+# camera at dusk raised "motion" every 30s for over half an hour with nobody there, as
+# the picture's gain and exposure hunted, and each burst became an intruder alarm.
+# A person crossing the zone still clears all three easily.
+DEFAULT_REGION_SENSITIVITY = 50
+# Percent of the zone that must change before it counts; not exposed in the zone editor.
+DEFAULT_REGION_THRESHOLD = 15
+DEFAULT_REGION_DURATION_SECS = 3
 
 
 def _truthy(value) -> bool:
@@ -414,7 +421,11 @@ class HanwhaPTZCamera(OnvifPTZMixin, CameraBase):
         wanted = []
         for n, zone in enumerate(zones, start=1):
             sensitivity = zone.sensitivity if zone.sensitivity is not None else DEFAULT_REGION_SENSITIVITY
-            duration = zone.threshold_secs or 0
+            duration = (
+                zone.threshold_secs
+                if zone.threshold_secs is not None
+                else DEFAULT_REGION_DURATION_SECS
+            )
             wanted.append(
                 MotionRegion(
                     index=n,
@@ -423,11 +434,20 @@ class HanwhaPTZCamera(OnvifPTZMixin, CameraBase):
                         for x, y in zone.points
                     ],
                     sensitivity=max(1, min(100, sensitivity)),
+                    threshold=DEFAULT_REGION_THRESHOLD,
                     duration=max(0, min(MAX_REGION_DURATION_SECS, duration)),
                 )
             )
         if not wanted:
-            wanted.append(MotionRegion(index=1, points=self._full_frame(size)))
+            wanted.append(
+                MotionRegion(
+                    index=1,
+                    points=self._full_frame(size),
+                    sensitivity=DEFAULT_REGION_SENSITIVITY,
+                    threshold=DEFAULT_REGION_THRESHOLD,
+                    duration=DEFAULT_REGION_DURATION_SECS,
+                )
+            )
 
         keep = {r.index for r in wanted}
         for region in existing:
